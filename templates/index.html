@@ -259,13 +259,13 @@
         <div class="criteria-row">
           <label>Địa điểm ưu tiên:</label>
           <select id="preferredLocation" multiple size="3" class="multi-select">
-            <option value="Hà Nội">Hà Nội</option>
-            <option value="Hồ Chí Minh">Hồ Chí Minh</option>
-            <option value="Đà Nẵng">Đà Nẵng</option>
-            <option value="Hải Phòng">Hải Phòng</option>
-            <option value="Cần Thơ">Cần Thơ</option>
-            <option value="Bình Dương">Bình Dương</option>
-            <option value="Đồng Nai">Đồng Nai</option>
+            <option value="ha noi">Hà Nội</option>
+            <option value="ho chi minh">Hồ Chí Minh</option>
+            <option value="da nang">Đà Nẵng</option>
+            <option value="hai phong">Hải Phòng</option>
+            <option value="can tho">Cần Thơ</option>
+            <option value="binh duong">Bình Dương</option>
+            <option value="dong nai">Đồng Nai</option>
           </select>
           <small style="color: #666; margin-top: 5px"
             >Giữ Ctrl + click để chọn nhiều</small
@@ -375,14 +375,17 @@
               const result = await response.json();
               results.push({
                 filename: files[i].name,
-                score: result.score || result,
-                filter: result.filter,
+                status: result.status,
+                pass_rate: result.pass_rate,
+                reason: result.reason,
+                message: result.message,
                 index: i,
               });
             } else {
+              const errorData = await response.json();
               results.push({
                 filename: files[i].name,
-                error: `Lỗi xử lý file: ${response.statusText}`,
+                error: errorData.error || `Lỗi xử lý file: ${response.statusText}`,
                 index: i,
               });
             }
@@ -408,80 +411,51 @@
       function displayBatchResults(results, criteria) {
         const resultDiv = document.getElementById("scoreResult");
 
-        // Phân loại kết quả
-        const passed = results.filter(
-          (r) => !r.error && (!r.filter || r.filter.status === "dat_yeu_cau"),
-        );
-        const needReview = results.filter(
-          (r) => !r.error && r.filter && r.filter.status === "can_xem_xet",
-        );
+        const passed = results.filter((r) => !r.error && r.status === "dat");
+        const failed = results.filter((r) => !r.error && r.status === "khong_dat");
         const errors = results.filter((r) => r.error);
-
-        // Sắp xếp theo điểm số
-        passed.sort(
-          (a, b) => (b.score?.tong_diem || 0) - (a.score?.tong_diem || 0),
-        );
-        needReview.sort(
-          (a, b) => (b.score?.tong_diem || 0) - (a.score?.tong_diem || 0),
-        );
 
         let html = `<h2>Kết quả xử lý ${results.length} CV</h2>`;
 
-        // Hiển thị thống kê
         html += `<div style="background: #f8f9fa; padding: 15px; border-radius: 8px; margin-bottom: 20px;">`;
         html += `<strong>Thống kê:</strong><br>`;
-        html += `• Đạt yêu cầu: <span style="color: #27ae60;">${passed.length} CV</span><br>`;
-        html += `• Cần xem xét: <span style="color: #f39c12;">${needReview.length} CV</span><br>`;
+        html += `• Đạt: <span style="color: #27ae60;">${passed.length} CV</span><br>`;
+        html += `• Không đạt: <span style="color: #e74c3c;">${failed.length} CV</span><br>`;
         if (errors.length > 0)
           html += `• Lỗi xử lý: <span style="color: #e74c3c;">${errors.length} CV</span><br>`;
         html += `</div>`;
 
-        // Hiển thị CV đạt yêu cầu
         if (passed.length > 0) {
           html += `<div style="background: #d4edda; padding: 15px; border-radius: 8px; margin-bottom: 20px;">`;
           html += `<h3 style="color: #155724; margin-top: 0;">✓ CV ĐẠT YÊU CẦU (${passed.length})</h3>`;
           passed.forEach((result, index) => {
             html += `<div style="background: white; padding: 10px; margin: 10px 0; border-radius: 4px; border-left: 4px solid #27ae60;">`;
-            html += `<strong>${index + 1}. ${result.filename}</strong> - Điểm: <strong style="color: #27ae60;">${result.score?.tong_diem || 0}/100</strong><br>`;
-            if (result.score) {
-              html += `<div style="margin-top: 8px; font-size: 14px; color: #666;">`;
-              html += `<span style="margin-right: 15px;">Position: <strong>${result.score.position?.diem || 0}/10</strong></span>`;
-              html += `<span style="margin-right: 15px;">GPA: <strong>${result.score.gpa?.diem || 0}/25</strong></span>`;
-              html += `<span style="margin-right: 15px;">Address: <strong>${result.score.address?.diem || 0}/15</strong></span>`;
-              html += `<span style="margin-right: 15px;">Level: <strong>${result.score.level?.diem || 0}/20</strong></span>`;
-              html += `<span>Skill: <strong>${result.score.skill?.diem || 0}/30</strong></span>`;
-              html += `</div>`;
+            html += `<strong>${index + 1}. ${result.filename}</strong> - <strong style="color: #27ae60;">ĐẠT</strong><br>`;
+            if (result.pass_rate) {
+              html += `<div style="margin-top: 8px; font-size: 14px; color: #666;">Đạt ${result.pass_rate} tiêu chí</div>`;
             }
             html += `</div>`;
           });
           html += `</div>`;
         }
 
-        // Hiển thị CV cần xem xét
-        if (needReview.length > 0) {
-          html += `<div style="background: #fff3cd; padding: 15px; border-radius: 8px; margin-bottom: 20px;">`;
-          html += `<h3 style="color: #856404; margin-top: 0;">⚠ CV CẦN XEM XÉT (${needReview.length})</h3>`;
-          needReview.forEach((result, index) => {
-            html += `<div style="background: white; padding: 10px; margin: 10px 0; border-radius: 4px; border-left: 4px solid #f39c12;">`;
-            html += `<strong>${index + 1}. ${result.filename}</strong> - Điểm: <strong style="color: #f39c12;">${result.score?.tong_diem || 0}/100</strong><br>`;
-            if (result.score) {
-              html += `<div style="margin-top: 8px; font-size: 14px; color: #666;">`;
-              html += `<span style="margin-right: 15px;">Position: <strong>${result.score.position?.diem || 0}/10</strong></span>`;
-              html += `<span style="margin-right: 15px;">GPA: <strong>${result.score.gpa?.diem || 0}/25</strong></span>`;
-              html += `<span style="margin-right: 15px;">Address: <strong>${result.score.address?.diem || 0}/15</strong></span>`;
-              html += `<span style="margin-right: 15px;">Level: <strong>${result.score.level?.diem || 0}/20</strong></span>`;
-              html += `<span>Skill: <strong>${result.score.skill?.diem || 0}/30</strong></span>`;
-              html += `</div>`;
+        if (failed.length > 0) {
+          html += `<div style="background: #f8d7da; padding: 15px; border-radius: 8px; margin-bottom: 20px;">`;
+          html += `<h3 style="color: #721c24; margin-top: 0;">✗ CV KHÔNG ĐẠT (${failed.length})</h3>`;
+          failed.forEach((result, index) => {
+            html += `<div style="background: white; padding: 10px; margin: 10px 0; border-radius: 4px; border-left: 4px solid #e74c3c;">`;
+            html += `<strong>${index + 1}. ${result.filename}</strong> - <strong style="color: #e74c3c;">KHÔNG ĐẠT</strong><br>`;
+            if (result.pass_rate) {
+              html += `<div style="margin-top: 8px; font-size: 14px; color: #666;">Chỉ đạt ${result.pass_rate} tiêu chí</div>`;
             }
-            if (result.filter && result.filter.reason) {
-              html += `<small style="color: #856404;">Lý do: ${result.filter.reason.join(", ")}</small>`;
+            if (result.reason && result.reason.length > 0) {
+              html += `<small style="color: #721c24;">Lý do: ${result.reason.join(", ")}</small>`;
             }
             html += `</div>`;
           });
           html += `</div>`;
         }
 
-        // Hiển thị lỗi
         if (errors.length > 0) {
           html += `<div style="background: #f8d7da; padding: 15px; border-radius: 8px;">`;
           html += `<h3 style="color: #721c24; margin-top: 0;">✗ LỖI XỬ LÝ (${errors.length})</h3>`;
@@ -535,6 +509,7 @@
           criteria.preferred_location = selectedLocations;
         }
 
+        console.log("Criteria being sent:", criteria);
         return criteria;
       }
 

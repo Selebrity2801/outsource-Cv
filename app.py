@@ -60,8 +60,7 @@ def upload_cv():
             result = scorer.score_and_filter_cv(cv_text, criteria)
             return jsonify(result)
         else:
-            result = scorer.score_cv(cv_text)
-            return jsonify(result)
+            return jsonify({'error': 'Thiếu tiêu chí lọc CV'}), 400
         
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -75,6 +74,9 @@ def filter_cv():
         
         if not cv_text:
             return jsonify({'error': 'CV text is required'}), 400
+        
+        if not criteria:
+            return jsonify({'error': 'Criteria is required'}), 400
             
         result = scorer.score_and_filter_cv(cv_text, criteria)
         return jsonify(result)
@@ -92,23 +94,27 @@ def batch_filter():
         if not cv_list:
             return jsonify({'error': 'CV list is required'}), 400
         
+        if not criteria:
+            return jsonify({'error': 'Criteria is required'}), 400
+        
         results = {
-            'dat_yeu_cau': [],
-            'can_xem_xet': []
+            'dat': [],
+            'khong_dat': []
         }
         
         for i, cv_text in enumerate(cv_list):
             result = scorer.score_and_filter_cv(cv_text, criteria)
             cv_result = {
                 'index': i,
-                'score': result['score'],
-                'filter': result['filter']
+                'status': result['status'],
+                'pass_rate': result['pass_rate'],
+                'message': result['message']
             }
             
-            if result['filter'] and result['filter']['status'] == 'dat_yeu_cau':
-                results['dat_yeu_cau'].append(cv_result)
+            if result['status'] == 'dat':
+                results['dat'].append(cv_result)
             else:
-                results['can_xem_xet'].append(cv_result)
+                results['khong_dat'].append(cv_result)
         
         return jsonify(results)
         

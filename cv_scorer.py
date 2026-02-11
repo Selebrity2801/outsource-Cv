@@ -1,6 +1,7 @@
 import json
 import requests
 import re
+import unicodedata
 from typing import Dict, Any
 
 class CVScorer:
@@ -8,14 +9,25 @@ class CVScorer:
         self.groq_api_key = groq_api_key
         self.gemini_api_key = gemini_api_key
         self.use_ai = groq_api_key is not None or gemini_api_key is not None
+    
+    def _normalize_text(self, text: str) -> str:
+        """Chuẩn hóa text: loại bỏ dấu gạch ngang, khoảng trắng thừa"""
+        return re.sub(r'[-_\s]+', '', text.lower())
+    
+    def _remove_accents(self, text: str) -> str:
+        """Loại bỏ dấu tiếng Việt"""
+        nfd = unicodedata.normalize('NFD', text)
+        return ''.join([c for c in nfd if unicodedata.category(c) != 'Mn'])
         
     def filter_cv_by_criteria(self, cv_text: str, criteria: Dict[str, Any]) -> Dict[str, Any]:
-        """Lọc CV theo tiêu chí nhà tuyển dụng"""
+        """Lọc CV theo tiêu chí nhà tuyển dụng - Chỉ trả về đạt/không đạt"""
         cv_lower = cv_text.lower()
         result = {
-            "status": "dat_yeu_cau",  # hoặc "can_xem_xet"
+            "status": "dat",
             "criteria_check": {},
-            "reason": []
+            "reason": [],
+            "total_criteria": 0,
+            "passed_criteria": 0
         }
         
         # Kiểm tra GPA
@@ -30,33 +42,36 @@ class CVScorer:
                     found_gpa = float(match.group(1))
                     break
             
+            result["total_criteria"] += 1
             if found_gpa is None:
-                result["criteria_check"]["gpa"] = {"status": "khong_co", "value": None}
-                result["reason"].append("Không tìm thấy thông tin GPA")
-                result["status"] = "can_xem_xet"
+                result["criteria_check"]["gpa"] = {"status": "khong_dat"}
+                result["reason"].append("Không có GPA")
             elif found_gpa < min_gpa:
-                result["criteria_check"]["gpa"] = {"status": "khong_dat", "value": found_gpa, "required": min_gpa}
-                result["reason"].append(f"GPA {found_gpa} < {min_gpa} (yêu cầu)")
-                result["status"] = "can_xem_xet"
+                result["criteria_check"]["gpa"] = {"status": "khong_dat"}
+                result["reason"].append(f"GPA không đủ")
             else:
-                result["criteria_check"]["gpa"] = {"status": "dat", "value": found_gpa, "required": min_gpa}
+                result["criteria_check"]["gpa"] = {"status": "dat"}
+                result["passed_criteria"] += 1
         
         # Kiểm tra vị trí công việc
         if "required_position" in criteria:
             required_positions = [pos.lower() for pos in criteria["required_position"]]
+            cv_normalized = self._normalize_text(cv_text)
             
             found_position = False
             for pos in required_positions:
-                if pos in cv_lower:
+                # So sánh cả bản gốc và bản chuẩn hóa
+                if pos in cv_lower or self._normalize_text(pos) in cv_normalized:
                     found_position = True
                     break
             
+            result["total_criteria"] += 1
             if found_position:
                 result["criteria_check"]["position"] = {"status": "dat"}
+                result["passed_criteria"] += 1
             else:
-                result["criteria_check"]["position"] = {"status": "can_xem_xet"}
-                result["reason"].append("Vị trí công việc chưa phù hợp")
-                result["status"] = "can_xem_xet"
+                result["criteria_check"]["position"] = {"status": "khong_dat"}
+                result["reason"].append("Vị trí không phù hợp")
         
         # Kiểm tra level kinh nghiệm
         if "required_level" in criteria:
@@ -73,12 +88,13 @@ class CVScorer:
             if not found_level:
                 found_level = any(keyword in cv_lower for keyword in level_keywords)
             
+            result["total_criteria"] += 1
             if found_level:
                 result["criteria_check"]["level"] = {"status": "dat"}
+                result["passed_criteria"] += 1
             else:
-                result["criteria_check"]["level"] = {"status": "can_xem_xet"}
-                result["reason"].append("Level kinh nghiệm chưa phù hợp")
-                result["status"] = "can_xem_xet"
+                result["criteria_check"]["level"] = {"status": "khong_dat"}
+                result["reason"].append("Level không phù hợp")
         
         # Kiểm tra kỹ năng bắt buộc
         if "required_skills" in criteria:
@@ -86,61 +102,85 @@ class CVScorer:
             found_skills = [skill for skill in required_skills if skill in cv_lower]
             missing_skills = [skill for skill in required_skills if skill not in cv_lower]
             
+            result["total_criteria"] += 1
+            skill_percentage = len(found_skills) / len(required_skills) if required_skills else 0
+            
             result["criteria_check"]["skills"] = {
-                "found": found_skills,
-                "missing": missing_skills,
-                "status": "dat" if len(missing_skills) == 0 else "khong_dat"
+                "status": "dat" if skill_percentage >= 0.7 else "khong_dat",
+                "percentage": f"{skill_percentage:.0%}"
             }
             
-            if missing_skills:
-                result["reason"].append(f"Thiếu kỹ năng: {', '.join(missing_skills)}")
-                result["status"] = "can_xem_xet"
-        
-        # Kiểm tra địa chỉ (ưu tiên remote)
-        if "preferred_location" in criteria:
-            preferred_cities = [city.lower().strip() for city in criteria["preferred_location"]]
-            
-            # Kiểm tra remote trước
-            remote_keywords = ['remote', 'từ xa', 'online', 'work from home', 'wfh', 'làm việc từ xa', 'làm từ xa']
-            is_remote = any(keyword in cv_lower for keyword in remote_keywords)
-            
-            if is_remote:
-                result["criteria_check"]["location"] = {"status": "dat", "type": "remote"}
+            if skill_percentage >= 0.7:
+                result["passed_criteria"] += 1
             else:
-                # Mở rộng từ khóa địa điểm
-                location_keywords = {
-                    'hà nội': ['hà nội', 'hanoi', 'hn', 'thủ đô', 'hoàn kiếm', 'ba đình', 'cầu giấy', 'đống đa', 'hai bà trưng', 'hoàng mai', 'long biên', 'tây hồ', 'thanh xuân'],
-                    'hồ chí minh': ['hồ chí minh', 'hcm', 'sài gòn', 'saigon', 'tp hcm', 'quận 1', 'quận 2', 'quận 3', 'quận 4', 'quận 5', 'quận 7', 'quận 10', 'bình thạnh', 'gò vấp', 'phú nhuận', 'tân bình', 'thủ đức','tân phú'],
-                    'đà nẵng': ['đà nẵng', 'da nang', 'đn', 'hải châu', 'thanh khê', 'sơn trà', 'ngũ hành sơn', 'liên chiểu', 'cẩm lệ']
-                }
+                result["reason"].append(f"Kỹ năng chỉ đạt {skill_percentage:.0%}")
+        
+        # Kiểm tra địa chỉ - TIÊU CHÍ BẮT BUỘC
+        if "preferred_location" in criteria:
+            cv_no_accent = self._remove_accents(cv_lower)
+            
+            # Từ khóa địa điểm (không dấu, loại bỏ khoảng trắng)
+            location_keywords = {
+                'hanoi': ['hanoi', 'ha noi', 'hn', 'hoankiem', 'hoan kiem', 'badinh', 'ba dinh', 'caugiay', 'cau giay', 'dongda', 'dong da', 'haibatrung', 'hai ba trung', 'hoangmai', 'hoang mai', 'longbien', 'long bien', 'tayho', 'tay ho', 'thanhxuan', 'thanh xuan'],
+                'hochiminh': ['hochiminh', 'ho chi minh', 'hcm', 'saigon', 'sai gon', 'tphcm', 'tp hcm', 'quan1', 'quan 1', 'quan2', 'quan 2', 'quan3', 'quan 3', 'quan4', 'quan 4', 'quan5', 'quan 5', 'quan6', 'quan 6', 'quan7', 'quan 7', 'quan8', 'quan 8', 'quan9', 'quan 9', 'quan10', 'quan 10', 'quan11', 'quan 11', 'quan12', 'quan 12', 'binhthanh', 'binh thanh', 'govap', 'go vap', 'phunhuan', 'phu nhuan', 'tanbinh', 'tan binh', 'thuduc', 'thu duc', 'tanphu', 'tan phu', 'binhtan', 'binh tan'],
+                'danang': ['danang', 'da nang', 'dn', 'haichau', 'hai chau', 'thanhkhe', 'thanh khe', 'sontra', 'son tra', 'nguhanhson', 'ngu hanh son', 'lienchieu', 'lien chieu', 'camle', 'cam le']
+            }
+            
+            result["total_criteria"] += 1
+            location_matched = False
+            
+            print(f"\n=== DEBUG LOCATION ===")
+            print(f"CV (no accent, first 500 chars): {cv_no_accent[:500]}")
+            print(f"Preferred locations: {criteria['preferred_location']}")
+            
+            # Kiểm tra từng tiêu chí địa điểm
+            for pref_location in criteria["preferred_location"]:
+                pref_normalized = self._remove_accents(pref_location.lower().strip())
+                pref_no_space = pref_normalized.replace(' ', '')
                 
-                found_location = False
-                matched_city = None
+                print(f"\nChecking: '{pref_location}' -> normalized: '{pref_normalized}' -> no space: '{pref_no_space}'")
                 
-                # Kiểm tra từng thành phố ưu tiên
-                for preferred_city in preferred_cities:
-                    if preferred_city in location_keywords:
-                        # Kiểm tra tất cả từ khóa của thành phố này
-                        for keyword in location_keywords[preferred_city]:
-                            if keyword in cv_lower:
-                                found_location = True
-                                matched_city = preferred_city
+                # Kiểm tra khớp trực tiếp (có và không có khoảng trắng)
+                if pref_normalized in cv_no_accent or pref_no_space in cv_no_accent.replace(' ', ''):
+                    print(f"  -> MATCHED directly!")
+                    location_matched = True
+                    break
+                
+                # Kiểm tra khớp với keywords mở rộng
+                for city, keywords in location_keywords.items():
+                    if pref_normalized in keywords or pref_no_space in [k.replace(' ', '') for k in keywords]:
+                        print(f"  -> Found in keywords of city: {city}")
+                        # Kiểm tra CV có chứa bất kỳ keyword nào của thành phố này
+                        for kw in keywords:
+                            if kw in cv_no_accent or kw.replace(' ', '') in cv_no_accent.replace(' ', ''):
+                                print(f"    -> CV contains keyword: '{kw}'")
+                                location_matched = True
                                 break
-                    else:
-                        # Kiểm tra trực tiếp tên thành phố
-                        if preferred_city in cv_lower:
-                            found_location = True
-                            matched_city = preferred_city
+                        if location_matched:
                             break
-                    
-                    if found_location:
-                        break
                 
-                if found_location:
-                    result["criteria_check"]["location"] = {"status": "dat", "type": "same_city", "city": matched_city}
-                else:
-                    result["criteria_check"]["location"] = {"status": "can_xem_xet", "type": "other"}
-                    result["reason"].append("Vị trí địa lý không khớp với yêu cầu")
+                if location_matched:
+                    break
+            
+            print(f"\nFinal result: {location_matched}")
+            print(f"======================\n")
+            
+            if location_matched:
+                result["criteria_check"]["location"] = {"status": "dat"}
+                result["passed_criteria"] += 1
+            else:
+                result["criteria_check"]["location"] = {"status": "khong_dat"}
+                result["reason"].append("Dia diem khong phu hop")
+                result["status"] = "khong_dat"
+                result["pass_rate"] = "0%"
+                return result
+        
+        # Tính tỷ lệ đạt yêu cầu
+        pass_rate = result["passed_criteria"] / result["total_criteria"] if result["total_criteria"] > 0 else 0
+        result["pass_rate"] = f"{pass_rate:.0%}"
+        
+        # Đạt nếu >= 70% tiêu chí
+        result["status"] = "dat" if pass_rate >= 0.7 else "khong_dat"
         
         return result
         
@@ -304,9 +344,11 @@ Trả về CHÍNH XÁC format JSON sau:
             'python developer', 'java developer', 'javascript developer'
         ]
         
+        cv_normalized = self._normalize_text(cv_lower)
+        
         if any(keyword in cv_lower for keyword in intern_keywords):
             return {"diem": 10, "nhan_xet": "Rõ ràng muốn làm intern/thực tập"}
-        elif any(pos in cv_lower for pos in job_positions):
+        elif any(pos in cv_lower or self._normalize_text(pos) in cv_normalized for pos in job_positions):
             return {"diem": 8, "nhan_xet": "Có kinh nghiệm tương tự"}
         elif any(keyword in cv_lower for keyword in similar_keywords):
             return {"diem": 8, "nhan_xet": "Có kinh nghiệm tương tự"}
@@ -520,18 +562,18 @@ Trả về CHÍNH XÁC format JSON sau:
         }
         
     def score_and_filter_cv(self, cv_text: str, criteria: Dict[str, Any] = None) -> Dict[str, Any]:
-        """Chấm điểm và lọc CV"""
-        # Chấm điểm
-        score_result = self.score_cv(cv_text)
+        """Lọc CV theo tiêu chí - Trả về đạt/không đạt"""
+        if not criteria:
+            return {"error": "Thiếu tiêu chí lọc CV"}
         
-        # Lọc theo tiêu chí (nếu có)
-        filter_result = None
-        if criteria:
-            filter_result = self.filter_cv_by_criteria(cv_text, criteria)
+        filter_result = self.filter_cv_by_criteria(cv_text, criteria)
         
         return {
-            "score": score_result,
-            "filter": filter_result
+            "status": filter_result["status"],
+            "pass_rate": filter_result["pass_rate"],
+            "criteria_check": filter_result["criteria_check"],
+            "reason": filter_result["reason"],
+            "message": f"CV {filter_result['status'].upper()} - Đạt {filter_result['pass_rate']} tiêu chí"
         }
         
     def score_cv(self, cv_text: str) -> Dict[str, Any]:
